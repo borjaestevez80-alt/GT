@@ -1,0 +1,139 @@
+use std::time::Duration;
+
+use app_test_support::McpProcess;
+use app_test_support::to_response;
+use codex_app_server_protocol::JSONRPCError;
+use codex_app_server_protocol::JSONRPCResponse;
+use codex_app_server_protocol::ListModelsParams;
+use codex_app_server_protocol::ListModelsResponse;
+use codex_app_server_protocol::RequestId;
+use codex_protocol::config_types::ReasoningEffort;
+use pretty_assertions::assert_eq;
+use tempfile::TempDir;
+use tokio::time::timeout;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_models_returns_paginated_catalog() {
+    let codex_home = TempDir::new().expect("create temp dir");
+    let mut mcp = McpProcess::new(codex_home.path())
+        .await
+        .expect("spawn mcp process");
+
+    timeout(DEFAULT_TIMEOUT, mcp.initialize())
+        .await
+        .expect("initialize timeout")
+        .expect("initialize success");
+
+    let first_request = mcp
+        .send_list_models_request(ListModelsParams {
+            page_size: Some(1),
+            cursor: None,
+        })
+        .await
+        .expect("send first page");
+
+    let first_response: JSONRPCResponse = timeout(
+        DEFAULT_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(first_request)),
+    )
+    .await
+    .expect("first page timeout")
+    .expect("first page response");
+
+    let ListModelsResponse {
+        items: first_items,
+        next_cursor: first_cursor,
+    } = to_response::<ListModelsResponse>(first_response).expect("decode first page");
+
+    assert_eq!(first_items.len(), 1);
+    let first_model = &first_items[0];
+    assert_eq!(first_model.id, "gpt-5-codex");
+    assert_eq!(first_model.display_name, "GPT-5 Codex");
+    assert_eq!(first_model.version, "latest");
+    assert_eq!(
+        first_model.supported_reasoning_efforts,
+        vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High
+        ]
+    );
+    assert_eq!(first_model.default_reasoning_effort, ReasoningEffort::Medium);
+    assert!(!first_model.is_default);
+    let next_cursor = first_cursor.expect("cursor for second page");
+
+    let second_request = mcp
+        .send_list_models_request(ListModelsParams {
+            page_size: Some(1),
+            cursor: Some(next_cursor.clone()),
+        })
+        .await
+        .expect("send second page");
+
+    let second_response: JSONRPCResponse = timeout(
+        DEFAULT_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(second_request)),
+    )
+    .await
+    .expect("second page timeout")
+    .expect("second page response");
+
+    let ListModelsResponse {
+        items: second_items,
+        next_cursor: second_cursor,
+    } = to_response::<ListModelsResponse>(second_response).expect("decode second page");
+
+    assert_eq!(second_items.len(), 1);
+    let second_model = &second_items[0];
+    assert_eq!(second_model.id, "gpt-5");
+    assert_eq!(second_model.display_name, "GPT-5");
+    assert_eq!(second_model.version, "latest");
+    assert_eq!(
+        second_model.supported_reasoning_efforts,
+        vec![
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High
+        ]
+    );
+    assert_eq!(second_model.default_reasoning_effort, ReasoningEffort::Medium);
+    assert!(second_model.is_default);
+    assert!(second_cursor.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_models_rejects_invalid_cursor() {
+    let codex_home = TempDir::new().expect("create temp dir");
+    let mut mcp = McpProcess::new(codex_home.path())
+        .await
+        .expect("spawn mcp process");
+
+    timeout(DEFAULT_TIMEOUT, mcp.initialize())
+        .await
+        .expect("initialize timeout")
+        .expect("initialize success");
+
+    let request_id = mcp
+        .send_list_models_request(ListModelsParams {
+            page_size: None,
+            cursor: Some("invalid".to_string()),
+        })
+        .await
+        .expect("send invalid cursor");
+
+    let error: JSONRPCError = timeout(
+        DEFAULT_TIMEOUT,
+        mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
+    )
+    .await
+    .expect("invalid cursor timeout")
+    .expect("invalid cursor error");
+
+    assert_eq!(error.id, RequestId::Integer(request_id));
+    assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+    assert_eq!(error.error.message, "invalid cursor: invalid");
+}
