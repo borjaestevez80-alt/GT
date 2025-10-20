@@ -1,6 +1,7 @@
 use crate::error_code::INTERNAL_ERROR_CODE;
 use crate::error_code::INVALID_REQUEST_ERROR_CODE;
 use crate::fuzzy_file_search::run_fuzzy_file_search;
+use crate::models::codex_models;
 use crate::outgoing_message::OutgoingMessageSender;
 use crate::outgoing_message::OutgoingNotification;
 use codex_app_server_protocol::AddConversationListenerParams;
@@ -35,7 +36,6 @@ use codex_app_server_protocol::LoginApiKeyParams;
 use codex_app_server_protocol::LoginApiKeyResponse;
 use codex_app_server_protocol::LoginChatGptCompleteNotification;
 use codex_app_server_protocol::LoginChatGptResponse;
-use codex_app_server_protocol::Model;
 use codex_app_server_protocol::NewConversationParams;
 use codex_app_server_protocol::NewConversationResponse;
 use codex_app_server_protocol::RemoveConversationListenerParams;
@@ -90,7 +90,6 @@ use codex_login::ShutdownHandle;
 use codex_login::run_login_server;
 use codex_protocol::ConversationId;
 use codex_protocol::config_types::ForcedLoginMethod;
-use codex_protocol::config_types::ReasoningEffort;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::InputMessageKind;
@@ -115,61 +114,6 @@ use uuid::Uuid;
 
 // Duration before a ChatGPT login attempt is abandoned.
 const LOGIN_CHATGPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const MODEL_ORDER: &[&str] = &["gpt-5-codex", "gpt-5"];
-const DEFAULT_MODEL_SLUG: &str = "gpt-5";
-const DEFAULT_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
-
-fn hardcoded_models() -> Vec<Model> {
-    MODEL_ORDER
-        .iter()
-        .map(|slug| {
-            let (display_name, version, description) = model_metadata(slug);
-            Model {
-                id: (*slug).to_string(),
-                display_name: display_name.to_string(),
-                version: version.to_string(),
-                description: description.to_string(),
-                supported_reasoning_efforts: model_supported_efforts(slug).to_vec(),
-                default_reasoning_effort: DEFAULT_REASONING_EFFORT,
-                is_default: *slug == DEFAULT_MODEL_SLUG,
-            }
-        })
-        .collect()
-}
-
-fn model_metadata(slug: &str) -> (&'static str, &'static str, &'static str) {
-    match slug {
-        "gpt-5-codex" => (
-            "GPT-5 Codex",
-            "latest",
-            "Specialized GPT-5 variant optimized for coding workflows with tool-aware reasoning.",
-        ),
-        "gpt-5" => (
-            "GPT-5",
-            "latest",
-            "Recommended general-purpose GPT-5 model with the full range of reasoning efforts.",
-        ),
-        _ => ("", "", ""),
-    }
-}
-
-fn model_supported_efforts(slug: &str) -> &'static [ReasoningEffort] {
-    match slug {
-        "gpt-5-codex" => &[
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
-        "gpt-5" => &[
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-        ],
-        _ => &[],
-    }
-}
-
 struct ActiveLogin {
     shutdown_handle: ShutdownHandle,
     login_id: Uuid,
@@ -894,7 +838,7 @@ impl CodexMessageProcessor {
 
     async fn list_models(&self, request_id: RequestId, params: ListModelsParams) {
         let ListModelsParams { page_size, cursor } = params;
-        let models = hardcoded_models();
+        let models = codex_models();
         let total = models.len();
 
         if total == 0 {
